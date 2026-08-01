@@ -26,9 +26,9 @@ metadata:
 spec:
   project: default
   source:
-    # <-- CHANGE THIS to your public fork, e.g.
-    # https://github.com/<your-username>/sre-progressive-delivery
-    repoURL: https://github.com/YOUR_USERNAME/sre-progressive-delivery
+    # This is already set to your public fork:
+    # https://github.com/Vijay-Pattar/sre-progressive-delivery
+    repoURL: https://github.com/Vijay-Pattar/sre-progressive-delivery
     targetRevision: main
     # Point Argo CD at the directory holding the app manifests to sync.
     path: deploy

@@ -1,7 +1,7 @@
 # SRE Progressive Delivery Platform
 
-[![CI](https://github.com/YOUR_USERNAME/sre-progressive-delivery/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/sre-progressive-delivery/actions/workflows/ci.yml)
-[![e2e auto-rollback](https://github.com/YOUR_USERNAME/sre-progressive-delivery/actions/workflows/e2e-auto-rollback.yml/badge.svg)](https://github.com/YOUR_USERNAME/sre-progressive-delivery/actions/workflows/e2e-auto-rollback.yml)
+[![CI](https://github.com/Vijay-Pattar/sre-progressive-delivery/actions/workflows/ci.yml/badge.svg)](https://github.com/Vijay-Pattar/sre-progressive-delivery/actions/workflows/ci.yml)
+[![e2e auto-rollback](https://github.com/Vijay-Pattar/sre-progressive-delivery/actions/workflows/e2e-auto-rollback.yml/badge.svg)](https://github.com/Vijay-Pattar/sre-progressive-delivery/actions/workflows/e2e-auto-rollback.yml)
 
 > 🟢 **This is live proof, not a claim.** The *e2e auto-rollback* badge above runs
 > a real Kubernetes cluster on every push, ships a deliberately broken release,
@@ -176,13 +176,3 @@ slo/slo.md               SLI/SLO definitions + error-budget math
 - **[DEMO.md](DEMO.md)** — how to run and record the auto-rollback demo.
 - **[gitops/README.md](gitops/README.md)** — the GitOps (Argo CD) walkthrough.
 - **[terraform/eks/README.md](terraform/eks/README.md)** — optional real-cloud (EKS) runbook.
-
----
-
-## Before you publish this repo (checklist)
-
-- [ ] Replace `YOUR_USERNAME` in this README, the CI badge, and
-      `gitops/application.yaml` with your GitHub username.
-- [ ] Do **not** commit any personal files (resume, etc.) into this repo.
-- [ ] No secrets are needed anywhere — keep it that way.
-- [ ] If you ran the EKS module, confirm `terraform destroy` completed.

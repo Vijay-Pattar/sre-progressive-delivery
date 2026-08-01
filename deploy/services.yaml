@@ -1,0 +1,53 @@
+# Three Services for the canary setup.
+#
+# Argo Rollouts (canary strategy) manages the pod-selector on the stable and
+# canary Services for us: it injects the rollouts-pod-template-hash so that
+#   - sre-demo-app-stable  -> only STABLE (old) pods
+#   - sre-demo-app-canary  -> only CANARY (new) pods
+# The "root" Service (sre-demo-app) selects BOTH and is what clients/load use;
+# with the basic (replica-based) canary, traffic splits across all ready pods in
+# proportion to replica counts.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sre-demo-app
+  namespace: demo
+  labels:
+    app: sre-demo-app
+spec:
+  selector:
+    app: sre-demo-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sre-demo-app-stable
+  namespace: demo
+  labels:
+    app: sre-demo-app
+spec:
+  selector:
+    app: sre-demo-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sre-demo-app-canary
+  namespace: demo
+  labels:
+    app: sre-demo-app
+spec:
+  selector:
+    app: sre-demo-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

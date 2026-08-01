@@ -1,0 +1,63 @@
+# Prometheus configuration, delivered as a ConfigMap and mounted into the pod.
+#
+# The interesting part is `kubernetes_sd_configs` (service discovery): instead of
+# hard-coding target IPs, Prometheus watches the Kubernetes API and scrapes any
+# pod that carries the annotation `prometheus.io/scrape: "true"`. When Argo
+# Rollouts spins up a new canary ReplicaSet, those pods appear automatically —
+# no config change needed. This is why the platform can analyse a brand-new
+# version the moment it exists.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s        # fast scrape so the canary analysis has fresh data
+      evaluation_interval: 5s
+
+    scrape_configs:
+      # ---- Prometheus scrapes itself (basic self-monitoring) ----
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # ---- Auto-discover application pods by annotation ----
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          # Only scrape pods that opt in with prometheus.io/scrape: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          # Use the pod's declared metrics path (default /metrics)
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          # Point the scrape at the annotated port
+          - source_labels:
+              [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          # Copy useful Kubernetes metadata onto every metric as labels, so we
+          # can slice by namespace / pod / app in Grafana and in the analysis.
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: replace
+            target_label: app
+          # Argo Rollouts labels canary vs stable pods with this label; carrying
+          # it through lets a query target ONLY the canary if we want to.
+          - source_labels:
+              [__meta_kubernetes_pod_label_rollouts_pod_template_hash]
+            action: replace
+            target_label: rollouts_pod_template_hash

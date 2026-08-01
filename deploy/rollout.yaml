@@ -1,0 +1,107 @@
+# Rollout — the star of the project.
+#
+# A Rollout is a drop-in replacement for a Deployment (same pod template) but
+# with a progressive-delivery strategy. Instead of replacing all pods at once,
+# it introduces the new version gradually and — crucially — runs an analysis
+# against Prometheus at each step. If the analysis fails, it ABORTS and reverts
+# to stable automatically.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: sre-demo-app
+  namespace: demo
+  labels:
+    app: sre-demo-app
+spec:
+  replicas: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: sre-demo-app
+  template:
+    metadata:
+      labels:
+        app: sre-demo-app
+      # Prometheus discovers and scrapes these pods via these annotations.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: app
+          image: sre-demo-app:v1     # overridden per-release by the demo scripts
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            # Reliability knobs — the demo scripts flip these to simulate a
+            # good vs. bad release WITHOUT rebuilding the image.
+            - name: APP_VERSION
+              value: "1.0.0"
+            - name: ERROR_RATE
+              value: "0.0"
+            - name: EXTRA_LATENCY_MS
+              value: "0"
+            # Enable OpenTelemetry tracing by pointing the app at the collector.
+            # (The app no-ops on tracing if this is unset.)
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.monitoring.svc:4317"
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 250m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+
+  strategy:
+    canary:
+      # Argo Rollouts wires these Services' selectors to stable vs canary pods.
+      canaryService: sre-demo-app-canary
+      stableService: sre-demo-app-stable
+
+      steps:
+        # Shift ~20% of pods to the canary.
+        - setWeight: 20
+        # INLINE analysis gate: hold at 20% and run the SLO analysis to
+        # completion. The canary must PASS this before we shift any more traffic.
+        # This is what makes a bad release get caught at 20% and never advance —
+        # a background analysis alone can race ahead through the pauses before it
+        # accumulates enough failing measurements.
+        - analysis:
+            templates:
+              - templateName: canary-slo
+            # Pass the CANARY ReplicaSet's pod-template-hash so the queries target
+            # only the new version's pods. `podTemplateHashValue: Latest` is the
+            # built-in source for it; a fieldRef on metadata.labels would resolve
+            # against the Rollout object (no such label) and yield an empty string.
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        # Canary passed at 20% -> ramp up with brief pauses.
+        - setWeight: 50
+        - pause: { duration: 20s }
+        - setWeight: 80
+        - pause: { duration: 20s }
+        # Reached the end healthy -> promote canary to 100% (new stable).

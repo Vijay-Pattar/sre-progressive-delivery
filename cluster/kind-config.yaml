@@ -1,0 +1,41 @@
+# kind (Kubernetes IN Docker) cluster definition.
+#
+# WHY a config file instead of a bare `kind create cluster`?
+#   - We pin the node image so the cluster is reproducible.
+#   - We add extraPortMappings so we can reach Ingress / NodePorts from the
+#     host (Docker Desktop on Windows) without always port-forwarding.
+#   - One control-plane + two workers mimics a small real cluster, so a
+#     canary's stable/canary pods can land on different nodes.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: sre-demo
+
+nodes:
+  - role: control-plane
+    # Pinned node image = reproducible K8s version. Bump deliberately, not by accident.
+    image: kindest/node:v1.30.0
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      # host:container — lets http://localhost:8080 reach an ingress controller
+      - containerPort: 30080
+        hostPort: 8080
+        protocol: TCP
+      # Grafana (NodePort) reachable at http://localhost:3001
+      # (3001 not 3000 to avoid clashing with any other local Grafana)
+      - containerPort: 30300
+        hostPort: 3001
+        protocol: TCP
+      # Prometheus (NodePort) reachable at http://localhost:9090
+      - containerPort: 30090
+        hostPort: 9090
+        protocol: TCP
+
+  - role: worker
+    image: kindest/node:v1.30.0
+  - role: worker
+    image: kindest/node:v1.30.0

@@ -1,0 +1,141 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "title": "SRE — Service SLO / RED",
+  "uid": "sre-slo",
+  "tags": ["sre", "slo", "red"],
+  "timezone": "browser",
+  "time": { "from": "now-15m", "to": "now" },
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "name": "app",
+        "type": "constant",
+        "query": "sre-demo-app",
+        "current": { "text": "sre-demo-app", "value": "sre-demo-app" },
+        "hide": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Request rate (req/s) by version — R in RED",
+      "description": "sum(rate(app_http_requests_total[1m])) by version. Shows traffic and how it shifts from stable to canary during a rollout.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "fillOpacity": 15 } }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(app_http_requests_total{app=\"$app\"}[1m])) by (version)",
+          "legendFormat": "v{{version}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Error rate (% 5xx) by version — E in RED",
+      "description": "5xx requests as a percentage of all requests. This is the primary signal the canary analysis rolls back on.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": { "drawStyle": "line", "fillOpacity": 15 },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "100 * sum(rate(app_http_requests_total{app=\"$app\",http_status=~\"5..\"}[1m])) by (version) / clamp_min(sum(rate(app_http_requests_total{app=\"$app\"}[1m])) by (version), 0.001)",
+          "legendFormat": "v{{version}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "p95 latency (s) by version — D in RED",
+      "description": "histogram_quantile(0.95, ...). 95th percentile request duration; the latency SLO watches this.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10 },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 0.5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(app_http_request_duration_seconds_bucket{app=\"$app\"}[1m])) by (le, version))",
+          "legendFormat": "v{{version}} p95"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Availability SLI (last 5m)",
+      "description": "Fraction of successful (non-5xx) requests over the last 5 minutes. Target SLO: 99%.",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0.9,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.99 },
+              { "color": "green", "value": 0.995 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(app_http_requests_total{app=\"$app\",http_status!~\"5..\"}[5m])) / clamp_min(sum(rate(app_http_requests_total{app=\"$app\"}[5m])), 0.001)"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Error-budget burn rate (1h)",
+      "description": "How fast we are consuming the error budget for a 99% SLO. 1.0 = spending exactly at budget; >1 = will exhaust the budget early; a sustained value >14 is a fast-burn page.",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 14.4 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "(sum(rate(app_http_requests_total{app=\"$app\",http_status=~\"5..\"}[1h])) / clamp_min(sum(rate(app_http_requests_total{app=\"$app\"}[1h])), 0.001)) / (1 - 0.99)"
+        }
+      ]
+    }
+  ]
+}

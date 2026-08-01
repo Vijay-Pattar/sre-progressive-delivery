@@ -1,0 +1,16 @@
+# Two namespaces to keep concerns separated (a real cluster would do the same):
+#   monitoring -> Prometheus + Grafana (the observability platform)
+#   demo       -> the application + its Argo Rollout
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/part-of: sre-progressive-delivery
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+  labels:
+    app.kubernetes.io/part-of: sre-progressive-delivery

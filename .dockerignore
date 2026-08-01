@@ -1,0 +1,17 @@
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.coverage
+**/htmlcov/
+.git/
+.github/
+*.md
+terraform/
+cluster/
+load/
+observability/
+platform/
+deploy/
+scripts/
+slo/

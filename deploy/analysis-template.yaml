@@ -1,0 +1,76 @@
+# AnalysisTemplate — the "brain" of the auto-rollback.
+#
+# Argo Rollouts runs this against Prometheus DURING a canary. It periodically
+# evaluates two SLIs for the NEW version and decides pass/fail. If a metric
+# fails enough times, the AnalysisRun fails -> the Rollout aborts -> traffic
+# reverts to the stable version. No human touches anything.
+#
+# HOW THE PASS/FAIL WORKS:
+#   - `interval`: how often to run the query (every 15s).
+#   - `count`: how many times to run it before the analysis can succeed.
+#   - `failureLimit`: how many individual measurements may fail before the whole
+#     analysis is declared failed. failureLimit=2 means "two bad readings and
+#     we roll back" — tolerant of a single noisy scrape, decisive on a real fault.
+#   - `successCondition`: the PromQL result must satisfy this to count as a pass.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: canary-slo
+  namespace: demo
+spec:
+  # These args are passed in by the Rollout so the query targets THIS service.
+  args:
+    - name: app-name
+      value: sre-demo-app
+    - name: canary-hash        # the rollouts-pod-template-hash of the canary RS
+  metrics:
+    # -------- SLI 1: success rate (availability) --------
+    - name: success-rate
+      # initialDelay: wait for the canary pod to exist and be scraped enough that
+      # rate(...[30s]) is meaningful BEFORE the first measurement. This is what
+      # prevents the "empty result" problem — instead of masking empty windows
+      # with `or vector(1)` (which can let a bad canary sail through while it has
+      # no data yet), we simply don't measure until there IS data. A short
+      # scrape-window's worth of startup errors is absorbed by consecutiveErrorLimit.
+      initialDelay: 60s
+      interval: 15s
+      count: 5                  # ~5 checks over the analysis window
+      failureLimit: 2           # 2 readings below 95% -> fail -> rollback
+      # Tolerate a couple of transient empty/erroring reads (e.g. the very first
+      # scrape gap) without counting them as SLO failures.
+      consecutiveErrorLimit: 3
+      # Success = at least 95% of the canary's requests are non-5xx, canary only.
+      # No `or vector(...)` fallback: we rely on initialDelay for warmup so that
+      # once we DO measure, a real error spike genuinely fails the gate.
+      successCondition: result[0] >= 0.95
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc:9090
+          query: |
+            sum(rate(app_http_requests_total{
+                app="{{args.app-name}}",
+                rollouts_pod_template_hash="{{args.canary-hash}}",
+                http_status!~"5.."}[30s]))
+            /
+            clamp_min(sum(rate(app_http_requests_total{
+                app="{{args.app-name}}",
+                rollouts_pod_template_hash="{{args.canary-hash}}"}[30s])), 0.001)
+
+    # -------- SLI 2: p95 latency --------
+    - name: p95-latency
+      initialDelay: 60s
+      interval: 15s
+      count: 5
+      failureLimit: 2
+      consecutiveErrorLimit: 3
+      # Success = canary p95 latency below 0.5s.
+      successCondition: result[0] <= 0.5
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc:9090
+          query: |
+            histogram_quantile(0.95,
+              sum(rate(app_http_request_duration_seconds_bucket{
+                  app="{{args.app-name}}",
+                  rollouts_pod_template_hash="{{args.canary-hash}}"}[30s]))
+              by (le))

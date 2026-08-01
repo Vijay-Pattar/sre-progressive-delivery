@@ -1,0 +1,40 @@
+# In-cluster load generator.
+#
+# WHY in-cluster (not host k6 through port-forward): `kubectl port-forward` to a
+# Service pins to ONE pod, so its traffic never reaches the canary pods — and the
+# canary analysis measures only canary pods. Running the load INSIDE the cluster
+# against the ClusterIP DNS name lets kube-proxy round-robin across ALL pods,
+# stable and canary alike, so the canary actually receives (and fails) requests.
+#
+# It hammers /work in a tight loop from a few parallel shells using busybox wget.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: demo
+  labels:
+    app: loadgen
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: loadgen
+  template:
+    metadata:
+      labels:
+        app: loadgen
+    spec:
+      containers:
+        - name: loadgen
+          image: busybox:1.36
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              echo "load generator starting against http://sre-demo-app.demo.svc/work";
+              while true; do
+                wget -q -O /dev/null "http://sre-demo-app.demo.svc/work" 2>/dev/null;
+              done
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits:   { cpu: 100m, memory: 32Mi }

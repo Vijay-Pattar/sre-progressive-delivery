@@ -1,0 +1,171 @@
+name: e2e — auto-rollback proof
+
+# Self-verifying end-to-end test. On every push it spins up a REAL Kubernetes
+# cluster (kind) inside the runner, installs the full platform (Prometheus,
+# Grafana, Argo Rollouts), deploys the app, generates load, then:
+#
+#   TEST 1 (the flagship): ships a BROKEN v2 and ASSERTS the platform detects
+#           the SLO breach and automatically rolls back to the stable version.
+#   TEST 2:                ships a HEALTHY v2 and ASSERTS it is promoted to 100%.
+#
+# A green badge on this workflow is live proof the auto-rollback actually works —
+# not a claim, a re-run-on-every-commit demonstration.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  auto-rollback:
+    name: Prove auto-rollback on a bad deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- tooling -------------------------------------------------------
+      - name: Install kind
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: sre-demo
+          config: cluster/kind-config.yaml
+          wait: 120s
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Install Argo Rollouts kubectl plugin
+        run: |
+          curl -fsSLo kubectl-argo-rollouts \
+            https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+          chmod +x kubectl-argo-rollouts
+          sudo mv kubectl-argo-rollouts /usr/local/bin/
+          kubectl argo rollouts version
+
+      # ---- images --------------------------------------------------------
+      - name: Build & load the app image
+        run: |
+          docker build -t sre-demo-app:v1 --build-arg APP_VERSION=1.0.0 .
+          kind load docker-image sre-demo-app:v1 --name sre-demo
+
+      - name: Pre-load Docker Hub images (avoid registry rate limits in-cluster)
+        run: |
+          for img in prom/prometheus:v2.53.0 grafana/grafana:11.1.0 busybox:1.36; do
+            docker pull "$img"
+            kind load docker-image "$img" --name sre-demo
+          done
+
+      # ---- platform ------------------------------------------------------
+      - name: Install Prometheus + Grafana
+        run: |
+          kubectl apply -f platform/namespaces.yaml
+          kubectl apply -f platform/prometheus/rbac.yaml
+          kubectl apply -f platform/prometheus/config.yaml
+          kubectl apply -f platform/prometheus/deployment.yaml
+          kubectl apply -f platform/grafana/provisioning.yaml
+          kubectl create configmap grafana-dashboards --namespace monitoring \
+            --from-file=slo.json=platform/grafana/dashboard-slo.json \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -f platform/grafana/deployment.yaml
+          kubectl -n monitoring rollout status deploy/prometheus --timeout=180s
+          kubectl -n monitoring rollout status deploy/grafana --timeout=180s
+
+      - name: Install Argo Rollouts controller
+        run: |
+          kubectl create namespace argo-rollouts --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/download/install.yaml
+          kubectl -n argo-rollouts rollout status deploy/argo-rollouts --timeout=180s
+
+      # ---- app + load ----------------------------------------------------
+      - name: Deploy app (v1) and load generator
+        run: |
+          kubectl apply -f deploy/analysis-template.yaml
+          kubectl apply -f deploy/services.yaml
+          kubectl apply -f deploy/rollout.yaml
+          kubectl apply -f load/loadgen.yaml
+          kubectl argo rollouts -n demo status sre-demo-app --timeout 180s
+          echo "waiting for baseline traffic to appear in Prometheus..."
+          sleep 30
+
+      # ---- TEST 1: the flagship — broken v2 must auto-roll-back ----------
+      - name: "TEST 1 — broken v2 auto-rollback"
+        run: |
+          set -eo pipefail
+          echo "::group::Deploy broken v2 (40% errors)"
+          kubectl -n demo patch rollout sre-demo-app --type json \
+            --patch-file deploy/patch-v2-bad.json
+          echo "::endgroup::"
+
+          echo "Waiting for the SLO analysis to detect the breach and abort..."
+          deadline=$((SECONDS+300))
+          aborted=false
+          while [ $SECONDS -lt $deadline ]; do
+            msg=$(kubectl -n demo get rollout sre-demo-app -o jsonpath='{.status.message}' 2>/dev/null || true)
+            if echo "$msg" | grep -qi "aborted"; then aborted=true; break; fi
+            echo "  ...$(date +%T) status: ${msg:-<progressing>}"
+            sleep 10
+          done
+
+          echo "::group::Final rollout state"
+          kubectl argo rollouts -n demo get rollout sre-demo-app --no-color || true
+          echo "::endgroup::"
+
+          if [ "$aborted" != "true" ]; then
+            echo "❌ FAIL: rollout did not abort — a broken deploy was NOT rolled back."
+            exit 1
+          fi
+
+          # Assert the currently-serving pods are NOT the broken version.
+          bad=$(kubectl -n demo get pods -l app=sre-demo-app \
+            -o jsonpath='{range .items[*]}{.spec.containers[0].env[?(@.name=="ERROR_RATE")].value}{"\n"}{end}' \
+            | grep -c '^0.4$' || true)
+          if [ "$bad" != "0" ]; then
+            echo "❌ FAIL: $bad broken pod(s) still serving after abort."
+            exit 1
+          fi
+          echo "✅ PASS: broken v2 was automatically detected and rolled back to stable."
+
+      # ---- TEST 2: healthy v2 must promote ------------------------------
+      - name: "TEST 2 — healthy v2 promotes"
+        run: |
+          set -eo pipefail
+          echo "::group::Reset to a clean v1 baseline"
+          kubectl -n demo delete rollout sre-demo-app
+          sleep 6
+          kubectl apply -f deploy/rollout.yaml
+          kubectl argo rollouts -n demo status sre-demo-app --timeout 180s
+          echo "::endgroup::"
+
+          echo "::group::Deploy healthy v2"
+          kubectl -n demo patch rollout sre-demo-app --type json \
+            --patch-file deploy/patch-v2-good.json
+          echo "::endgroup::"
+
+          echo "Waiting for progressive promotion to complete..."
+          if kubectl argo rollouts -n demo status sre-demo-app --timeout 300s; then
+            echo "✅ PASS: healthy v2 passed analysis and was promoted to 100%."
+          else
+            echo "❌ FAIL: healthy v2 did not promote."
+            kubectl argo rollouts -n demo get rollout sre-demo-app --no-color || true
+            exit 1
+          fi
+
+      # ---- diagnostics ---------------------------------------------------
+      - name: Dump diagnostics on failure
+        if: failure()
+        run: |
+          echo "::group::rollout"; kubectl argo rollouts -n demo get rollout sre-demo-app --no-color || true; echo "::endgroup::"
+          echo "::group::analysisruns"; kubectl -n demo get analysisrun -o yaml || true; echo "::endgroup::"
+          echo "::group::pods"; kubectl get pods -A || true; echo "::endgroup::"
+          echo "::group::rollout describe"; kubectl -n demo describe rollout sre-demo-app || true; echo "::endgroup::"
+          echo "::group::controller logs"; kubectl -n argo-rollouts logs deploy/argo-rollouts --tail=120 || true; echo "::endgroup::"

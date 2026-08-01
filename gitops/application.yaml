@@ -1,0 +1,43 @@
+# Argo CD Application — declarative GitOps for the demo app.
+#
+# GITOPS IN ONE SENTENCE: the Git repo is the single source of truth, and a
+# controller (Argo CD) continuously makes the cluster match what's in Git.
+#
+# What this gives you over `kubectl apply`:
+#   - Declarative: the desired state lives in version control, reviewed via PRs.
+#   - Auto-sync: merge to main -> Argo CD applies it. No manual kubectl.
+#   - Self-heal: if someone hand-edits the cluster, Argo CD reverts it to Git.
+#   - Auditable: `git log` IS your deploy history / rollback mechanism.
+#
+# This is the "pull" deploy model (the cluster pulls from Git) vs the "push"
+# model (CI pushes into the cluster with cluster credentials). Pull keeps
+# cluster creds out of CI — a real security win.
+#
+# NOTE: set `repoURL` to YOUR fork's URL before applying. No credentials are
+# stored here; Argo CD reads a PUBLIC repo anonymously.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sre-demo-app
+  namespace: argocd
+  # Keep the app even if this Application object is deleted accidentally.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    # <-- CHANGE THIS to your public fork, e.g.
+    # https://github.com/<your-username>/sre-progressive-delivery
+    repoURL: https://github.com/YOUR_USERNAME/sre-progressive-delivery
+    targetRevision: main
+    # Point Argo CD at the directory holding the app manifests to sync.
+    path: deploy
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo
+  syncPolicy:
+    automated:
+      prune: true       # delete resources removed from Git
+      selfHeal: true    # revert manual drift back to Git state
+    syncOptions:
+      - CreateNamespace=true

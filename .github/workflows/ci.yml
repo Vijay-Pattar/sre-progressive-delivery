@@ -37,6 +37,8 @@ jobs:
         run: bandit -r app.py
       - name: Tests with coverage
         working-directory: app
+        env:
+          PYTHONPATH: ${{ github.workspace }}/app
         run: pytest --cov=app --cov-report=term-missing --cov-fail-under=80
 
   manifests:
@@ -55,10 +57,13 @@ jobs:
           curl -sSLo kubeconform.tar.gz \
             https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz
           tar xf kubeconform.tar.gz
-          # Skip CRDs we don't have schemas for (Rollout, AnalysisTemplate, Application).
-          ./kubeconform -strict -ignore-missing-schemas \
-            -skip Rollout,AnalysisTemplate,Application \
-            platform/ deploy/ observability/
+          # Only validate files that look like Kubernetes manifests (contain apiVersion or kind)
+          files=$(grep -lRE '"(apiVersion|kind)"|^(apiVersion|kind):' platform/ deploy/ observability/ || true)
+          if [ -n "$files" ]; then
+            ./kubeconform -strict -ignore-missing-schemas -skip Rollout,AnalysisTemplate,Application $files
+          else
+            echo "No Kubernetes manifest files found to validate"
+          fi
 
       - name: Terraform fmt check
         uses: hashicorp/setup-terraform@v3

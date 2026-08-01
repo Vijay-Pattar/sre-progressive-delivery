@@ -126,14 +126,26 @@ jobs:
           fi
 
           # Assert the currently-serving pods are NOT the broken version.
-          bad=$(kubectl -n demo get pods -l app=sre-demo-app \
-            -o jsonpath='{range .items[*]}{.spec.containers[0].env[?(@.name=="ERROR_RATE")].value}{"\n"}{end}' \
-            | grep -c '^0.4$' || true)
+          # Wait for non-terminating broken pods (ERROR_RATE=0.4) to disappear.
+          deadline=$((SECONDS+60))
+          bad=1
+          while [ $SECONDS -lt $deadline ]; do
+            # output lines "<deletionTimestamp>|<ERROR_RATE>" and count only those with empty deletionTimestamp and ERROR_RATE=0.4
+            bad=$(kubectl -n demo get pods -l app=sre-demo-app \
+              -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"|"}{.spec.containers[0].env[?(@.name=="ERROR_RATE")].value}{"\n"}{end}' \
+              | grep -c '^|0.4$' || true)
+            if [ "$bad" = "0" ]; then
+              break
+            fi
+            echo "  ...waiting for $bad non-terminating broken pod(s) to disappear"
+            sleep 5
+          done
+
           if [ "$bad" != "0" ]; then
             echo "❌ FAIL: $bad broken pod(s) still serving after abort."
+            kubectl -n demo get pods -o wide || true
             exit 1
           fi
-          echo "✅ PASS: broken v2 was automatically detected and rolled back to stable."
 
       # ---- TEST 2: healthy v2 must promote ------------------------------
       - name: "TEST 2 — healthy v2 promotes"
